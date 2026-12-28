@@ -140,8 +140,9 @@ python3 -m unittest discover -s tests
 ## Pop-up player
 
 `--open` shows a small floating player in the bottom-right corner when the briefing
-is ready. Scheduled runs use it. It starts paused, and has play/pause, 15-second
-skips, a progress bar, speed control and subtitles. After clicking it, use space to
+is ready. Scheduled runs use it. It starts paused, showing a greeting that
+changes daily (edit the lists in `Greeting` in the Swift source). It has play/pause, 15-second
+skips, a progress bar, a speed menu and subtitles. After clicking it, use space to
 play or pause, the left and right arrows to skip, and Esc to close.
 
 To listen again, open `build/Briefing Player.app`, which loads the newest briefing.

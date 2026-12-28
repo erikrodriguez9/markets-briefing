@@ -18,12 +18,85 @@ struct CueFile: Decodable {
     let cues: [Cue]
 }
 
+/// The line shown before playback. It changes daily, alternating between a themed
+/// greeting and one assembled from the word lists. Edit the lists freely: {name},
+/// {date} and {part} (morning, afternoon or evening) are filled in.
+enum Greeting {
+    static let themed = [
+        "Ahoy, {name}! The date's {date}. Yo-ho-ho, let's go! 🦜",
+        "Salutations, {name}. Today's date is {date}. Let's begin. 🪶",
+        "Carpe diem, {name}. The diem is {date}. Let's seize it. 🌻",
+        "Eureka, {name}! It's {date}. Into the bath of knowledge! 🛁",
+        "Greetings, {name}, fellow primate. It's {date}. Let's evolve. 🐒",
+        "Elementary, {name}: it's {date}. The game is afoot! 🔍",
+        "Newton's news, {name}: it's {date}. Let's see what fell. 🍎",
+        "Hark, {name}! 'Tis {date}. The markets beckon. 📜",
+        "Bonjour, {name}. It's {date}. Allons-y! 🥐",
+        "I think, therefore it's {date}. Shall we reason on, {name}? 🤔",
+        "Observe, {name}: it's {date}. Let's collapse the wave function. ⚛️",
+        "To brief or not to brief, {name}? It's {date}. To brief! 💀",
+        "Houston to {name}: it's {date}. We are go for launch. 🚀",
+        "Salve, {name}. It's {date}. Veni, vidi, audivi. 🏛️",
+        "Dear {name}, it is {date}. Curiouser and curiouser! 🐇",
+        "The board is set, {name}. It's {date}. Your move. 👑",
+        "En garde, {name}! It's {date}. Let's parry some headlines. 🤺",
+        "Socrates knew nothing, {name}. It's {date}. Let's know more. 🦉",
+        "Ciao, {name}. It's {date}. Espresso, then andiamo! ☕️",
+        "Well met, {name}. It's {date}. Adventure awaits! 🗺️",
+        "The invisible hand waves, {name}. It's {date}. Shall we? 👋",
+        "Live long and prosper, {name}. It's {date}. Engage! 🖖",
+    ]
+
+    // The list lengths share no common factor, so combinations take years to repeat.
+    static let adjectives = [
+        "Splendid", "Magnificent", "Luminous", "Effervescent", "Auspicious", "Resplendent",
+        "Felicitous", "Serendipitous", "Stupendous", "Halcyon", "Erudite", "Marvelous",
+        "Scintillating",
+    ]
+    static let dates = [
+        "Today is {date}.", "It's {date}.", "The date is {date}.",
+        "The calendar insists it's {date}.", "By most accounts, it's {date}.",
+    ]
+    static let closings = [
+        "Shall we begin?", "Onward!", "Let us be enlightened.", "Knowledge awaits.",
+        "To the headlines!", "Let's begin.", "Minds at the ready.", "Your brief awaits.",
+        "Let the pondering commence.", "Curiosity, engage!", "Shall we?",
+    ]
+    static let emoji = [
+        "morning": ["☕️", "🌅", "🌻", "🍎", "🥐", "🌷", "🍳"],
+        "afternoon": ["🍵", "🌻", "🍎", "☀️", "🌷", "🍋", "🫖"],
+        "evening": ["🌙", "✨", "🍵", "🔭", "🌌", "🦉", "🕯️"],
+    ]
+
+    static func text(name: String, at now: Date) -> String {
+        let calendar = Calendar(identifier: .gregorian)
+        let hour = calendar.component(.hour, from: now)
+        let part = hour < 12 ? "morning" : hour < 18 ? "afternoon" : "evening"
+        let day = calendar.ordinality(of: .day, in: .era, for: now) ?? 0
+        let turn = day / 2
+
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "EEEE, MMMM\u{00A0}d"  // keeps "December 28" on one line
+
+        func pick(_ list: [String]) -> String { list[turn % list.count] }
+        let template = day % 2 == 0
+            ? pick(themed)
+            : "\(pick(adjectives)) {part}, {name}. \(pick(dates)) \(pick(closings)) \(pick(emoji[part]!))"
+        return template
+            .replacingOccurrences(of: "{part}", with: part)
+            .replacingOccurrences(of: "{date}", with: formatter.string(from: now))
+            .replacingOccurrences(of: "{name}", with: name)
+    }
+}
+
 final class PlayerModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     static let speeds: [Float] = [1, 1.25, 1.5, 2]
 
     @Published private(set) var time: Double = 0
     @Published private(set) var isPlaying = false
     @Published private(set) var speed: Float = 1
+    @Published private var greeting: String?   // shown until playback starts
 
     let title: String
     let duration: Double
@@ -40,6 +113,8 @@ final class PlayerModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         title = Self.title(for: file)
         let captions = file.deletingPathExtension().appendingPathExtension("json")
         cues = (try? JSONDecoder().decode(CueFile.self, from: Data(contentsOf: captions)))?.cues ?? []
+        let name = NSFullUserName().split(separator: " ").first.map(String.init) ?? "friend"
+        greeting = Greeting.text(name: name, at: Date())
         super.init()
         audio.delegate = self
     }
@@ -56,11 +131,13 @@ final class PlayerModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
 
     var subtitle: String {
+        if let greeting { return greeting }
         if cues.isEmpty { return "Subtitles aren't available for this briefing." }
         return (cues.last { $0.start <= time } ?? cues[0]).text
     }
 
     func toggle() {
+        greeting = nil
         if isPlaying {
             audio.pause()
             stopTimer()
@@ -78,6 +155,7 @@ final class PlayerModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
 
     func seek(to target: Double) {
+        greeting = nil
         // Stop just short of the end: seeking to the very end restarts the audio.
         let clamped = min(max(target, 0), max(duration - 0.1, 0))
         audio.currentTime = clamped
@@ -88,10 +166,9 @@ final class PlayerModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         seek(to: time + seconds)
     }
 
-    func nextSpeed() {
-        let index = Self.speeds.firstIndex(of: speed) ?? 0
-        speed = Self.speeds[(index + 1) % Self.speeds.count]
-        audio.rate = speed
+    func setSpeed(_ newSpeed: Float) {
+        speed = newSpeed
+        audio.rate = newSpeed
     }
 
     func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
@@ -123,7 +200,7 @@ struct PlayerView: View {
             }
 
             Text(model.subtitle)
-                .font(.system(size: 16, weight: .medium))
+                .font(.custom("Times New Roman", size: 18))
                 .multilineTextAlignment(.center)
                 .lineLimit(2).minimumScaleFactor(0.8)
                 .frame(maxWidth: .infinity).frame(height: 44)
@@ -147,11 +224,24 @@ struct PlayerView: View {
                 }
                 HStack {
                     Spacer()
-                    Button(action: model.nextSpeed) {
-                        Text("\(model.speed.formatted())×")
-                            .font(.system(size: 12, weight: .semibold)).monospacedDigit()
-                            .frame(width: 42, height: 24).contentShape(Rectangle())
+                    Menu {
+                        Picker("Playback speed", selection: Binding(
+                            get: { model.speed }, set: { model.setSpeed($0) })
+                        ) {
+                            ForEach(PlayerModel.speeds, id: \.self) { speed in
+                                Text("\(speed.formatted())×").tag(speed)
+                            }
+                        }
+                        .pickerStyle(.inline).labelsHidden()
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text("\(model.speed.formatted())×")
+                                .font(.system(size: 12, weight: .semibold)).monospacedDigit()
+                            Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold))
+                        }
+                        .frame(height: 24).contentShape(Rectangle())
                     }
+                    .menuStyle(.button).menuIndicator(.hidden).fixedSize()
                     .foregroundStyle(.secondary).help("Playback speed")
                     .accessibilityLabel("Playback speed")
                 }
