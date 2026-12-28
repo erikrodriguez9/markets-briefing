@@ -57,6 +57,19 @@ class CleanupTests(unittest.TestCase):
         apply_plan(make_plan(self.root, 2))
         self.assertEqual(self.log.read_text(encoding="utf-8"), kept)
 
+    def test_removes_old_subtitles(self):
+        self.add("2026-01-01", "2026-01-02")
+        for name in ("briefing_2026-01-01.json", "briefing_2026-01-02.json", "notes.json"):
+            (self.root / "audio" / name).write_text("x")
+        apply_plan(make_plan(self.root, 1))
+        self.assertEqual(self.names(), [
+            "briefing_2026-01-02.json", "briefing_2026-01-02.mp3", "notes.json"])
+
+    def test_subtitles_do_not_count_as_briefings(self):
+        self.add("2026-01-01")
+        (self.root / "audio" / "briefing_2026-01-02.json").write_text("x")
+        self.assertEqual(make_plan(self.root, 1).audio, [])
+
     def test_ignores_other_files(self):
         self.add("2026-01-01", "2026-01-02", "2026-99-99")
         others = ["notes.txt", "briefing_2025-01-01.mp3.bak", "my_briefing_2025-01-01.mp3"]

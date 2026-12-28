@@ -77,6 +77,7 @@ export ANTHROPIC_API_KEY="your-key-here"   # for --summary / --audio
 | `--all` | — | Shorthand for `--limit 0` with no age filter. |
 | `--summary` | — | Send the combined briefing to Claude (`claude-sonnet-5`) for a spoken-style markets summary, printed to the console. Needs `ANTHROPIC_API_KEY`. |
 | `--audio` | — | Run `--summary`, then save the summary as speech to `audio/briefing_<date>.mp3` (macOS `say` + `ffmpeg`/`lame`, or `gTTS`). |
+| `--open` | — | With `--audio`, open the pop-up player when the briefing is ready. |
 | `--api-key KEY` | `$NYT_API_KEY` | Override the environment variable. |
 
 Exit code `2` means a configuration or API error (missing key, bad section,
@@ -120,10 +121,13 @@ mb/nyt.py              Top Stories client + article normalization
 mb/categorize.py       facet/keyword bucketing
 mb/render.py           text and Markdown renderers
 mb/rss.py              FT + Economist RSS fetch, 24h filter, source rendering
+mb/captions.py         subtitle splitting and timing
+mb/player.py           builds and opens the pop-up player
 mb/cleanup.py          removes all but the most recent briefings
 .env.example           template for the two API keys
 run-briefing.sh        launchd wrapper: weekday + once-per-day guards, logging
 com.erikrodriguez.markets-briefing.plist   LaunchAgent template
+player/                pop-up player source (Swift)
 tests/                 unit tests
 ```
 
@@ -133,10 +137,25 @@ tests/                 unit tests
 python3 -m unittest discover -s tests
 ```
 
+## Pop-up player
+
+`--open` shows a small floating player in the bottom-right corner when the briefing
+is ready. Scheduled runs use it. It starts paused, and has play/pause, 15-second
+skips, a progress bar, speed control and subtitles. After clicking it, use space to
+play or pause, the left and right arrows to skip, and Esc to close.
+
+To listen again, open `build/Briefing Player.app`, which loads the newest briefing.
+It is compiled from `player/BriefingPlayer.swift` on first use, which needs Apple's
+Command Line Tools (`xcode-select --install`). To stop the pop-up appearing, remove
+`--open` from `run-briefing.sh`.
+
+`--audio` saves subtitles as `audio/briefing_<date>.json`. Their times are estimated,
+so they can run slightly ahead of or behind the voice.
+
 ## Cleaning up old briefings
 
 After each successful scheduled run, `run-briefing.sh` permanently deletes all but
-the 5 most recent briefings: their mp3s and their runs in `logs/briefing.log`. It
+the 5 most recent briefings: their mp3s, subtitles and runs in `logs/briefing.log`. It
 counts briefing dates, not calendar days, so missed days don't reduce the total.
 To keep more or fewer, change `KEEP_BRIEFINGS` in `mb/cleanup.py`.
 
@@ -157,7 +176,7 @@ python3 -m mb.cleanup --delete   # delete it now
 ### launchd (macOS) — run once per weekday, on login / wake
 
 `run-briefing.sh` + `com.erikrodriguez.markets-briefing.plist` drive
-`briefing.py --summary --audio` from a LaunchAgent instead of cron. launchd has
+`briefing.py --summary --audio --open` from a LaunchAgent instead of cron. launchd has
 no "screen unlock" event, so the plist uses `RunAtLoad` (login) plus
 `StartInterval` 1800 (every 30 min while awake; missed ticks coalesce into one
 run shortly after wake). The wrapper makes every trigger past the first each day

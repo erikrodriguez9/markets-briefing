@@ -24,8 +24,10 @@ import urllib.request
 from datetime import datetime, timedelta
 
 from mb import __version__
+from mb.captions import write_captions
 from mb.categorize import group
 from mb.nyt import NYTError, TopStoriesClient, parse_articles
+from mb.player import open_player
 from mb.render import render
 from mb.rss import RSS_MAX_AGE_HOURS, RSSError
 from mb.rss import collect as collect_rss
@@ -270,6 +272,23 @@ def text_to_speech(
     )
 
 
+def present(summary: str, audio_path: str, *, show: bool) -> None:
+    """Write subtitles for the briefing and, if ``show``, open the pop-up player.
+
+    Problems only produce a warning: the audio is already saved, and failing the
+    run would make the scheduler repeat it.
+    """
+    try:
+        print(f"wrote subtitles to {write_captions(summary, audio_path)}", file=sys.stderr)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        print(f"warning: could not write subtitles: {exc}", file=sys.stderr)
+    if show:
+        try:
+            open_player(audio_path)
+        except (OSError, subprocess.SubprocessError) as exc:
+            print(f"warning: could not open the player: {exc}", file=sys.stderr)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="briefing.py",
@@ -312,6 +331,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Run --summary, then convert the summary to speech and save it as "
              f"{AUDIO_DIR}/briefing_<date>.mp3 (macOS `say` + ffmpeg/lame, or "
              "gTTS as a fallback).",
+    )
+    p.add_argument(
+        "--open", action="store_true",
+        help="With --audio, open the pop-up player (with subtitles) when the "
+             "briefing is ready.",
     )
     p.add_argument(
         "--api-key", default=None,
@@ -417,6 +441,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"error: {exc}", file=sys.stderr)
             return 2
         print(f"wrote audio to {audio_path}", file=sys.stderr)
+        present(summary or "", audio_path, show=args.open)
 
     return 0
 

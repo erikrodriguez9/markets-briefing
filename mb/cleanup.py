@@ -5,8 +5,8 @@
 
 A briefing is identified by the date in ``audio/briefing_<YYYY-MM-DD>.mp3``. The
 newest ``KEEP_BRIEFINGS`` dates are kept, however far apart they are. For older
-ones this removes the mp3 and the matching runs (articles, script, status lines)
-in ``logs/briefing.log``. Nothing else is ever touched.
+ones this removes the mp3, its ``.json`` subtitles and the matching runs (articles,
+script, status lines) in ``logs/briefing.log``. Nothing else is ever touched.
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ KEEP_BRIEFINGS = 5
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 
-_AUDIO_NAME = re.compile(r"briefing_(\d{4}-\d{2}-\d{2})\.mp3")
+_FILE_NAME = re.compile(r"briefing_(\d{4}-\d{2}-\d{2})(\.mp3|\.json)")
 _RUN_START = re.compile(rb"(\d{4}-\d{2}-\d{2}) \d{2}:\d{2}:\d{2} === START ===\s*")
 _RUN_AUDIO = re.compile(rb"wrote audio to .*briefing_(\d{4}-\d{2}-\d{2})\.mp3\s*")
 
@@ -40,19 +40,20 @@ class LogRun:
 class Plan:
     keep: list[date]          # newest first
     audio: list[Path]         # mp3 files to delete, oldest first
+    captions: list[Path]      # subtitle files to delete, oldest first
     runs: list[LogRun]        # log runs to remove, oldest first
     log_path: Path
     log_after: bytes          # log contents once those runs are removed
 
 
-def find_audio(audio_dir: Path) -> dict[date, Path]:
-    """Map briefing date to mp3, ignoring anything not named like a briefing."""
+def find_files(audio_dir: Path, suffix: str) -> dict[date, Path]:
+    """Map briefing date to its mp3 or json file, ignoring any other files."""
     found: dict[date, Path] = {}
     if not audio_dir.is_dir():
         return found
     for path in audio_dir.iterdir():
-        match = _AUDIO_NAME.fullmatch(path.name)
-        if not match or path.is_symlink() or not path.is_file():
+        match = _FILE_NAME.fullmatch(path.name)
+        if not match or match[2] != suffix or path.is_symlink() or not path.is_file():
             continue
         try:
             found[date.fromisoformat(match[1])] = path
@@ -90,7 +91,8 @@ def make_plan(root: Path = PROJECT_DIR, keep: int = KEEP_BRIEFINGS) -> Plan:
     if keep < 1:
         raise ValueError(f"KEEP_BRIEFINGS must be at least 1, got {keep}")
 
-    audio = find_audio(root / "audio")
+    audio = find_files(root / "audio", ".mp3")
+    captions = find_files(root / "audio", ".json")
     # An empty mp3 is a failed save, so it must not push out a real briefing.
     good = sorted((d for d, p in audio.items() if p.stat().st_size > 0), reverse=True)
     kept = good[:keep]
@@ -98,13 +100,14 @@ def make_plan(root: Path = PROJECT_DIR, keep: int = KEEP_BRIEFINGS) -> Plan:
     log_path = root / "logs" / "briefing.log"
     data = log_path.read_bytes() if log_path.is_file() else b""
     if len(good) <= keep:
-        return Plan(kept, [], [], log_path, data)
+        return Plan(kept, [], [], [], log_path, data)
 
     oldest = kept[-1]
     preamble, runs = split_log(data)
     return Plan(
         keep=kept,
         audio=[audio[d] for d in sorted(audio) if d < oldest],
+        captions=[captions[d] for d in sorted(captions) if d < oldest],
         runs=[r for r in runs if r.day < oldest],
         log_path=log_path,
         log_after=preamble + b"".join(r.text for r in runs if r.day >= oldest),
@@ -116,7 +119,7 @@ def apply_plan(plan: Plan) -> None:
         # Written in place, not swapped: a process appending to the log keeps
         # writing to the same file.
         plan.log_path.write_bytes(plan.log_after)
-    for path in plan.audio:
+    for path in plan.audio + plan.captions:
         path.unlink(missing_ok=True)
 
 
@@ -125,11 +128,12 @@ def describe(plan: Plan, *, deleted: bool, verbose: bool) -> str:
     kept = ", ".join(str(d) for d in plan.keep) or "none"
     lines = [
         f"cleanup: keeping {len(plan.keep)} briefing(s): {kept}",
-        f"cleanup: {verb} {len(plan.audio)} audio file(s) and "
-        f"{len(plan.runs)} run(s) in {plan.log_path.name}",
+        f"cleanup: {verb} {len(plan.audio)} audio file(s), "
+        f"{len(plan.captions)} subtitle file(s) and {len(plan.runs)} run(s) in {plan.log_path.name}",
     ]
     if verbose:
         lines += [f"  audio  {p}" for p in plan.audio]
+        lines += [f"  subs   {p}" for p in plan.captions]
         lines += [
             f"  log    run started {r.started} "
             f"({f'briefing {r.day}' if r.saved else 'failed, no briefing'})"

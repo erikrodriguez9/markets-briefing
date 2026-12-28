@@ -64,7 +64,7 @@ fi
 
 # --- run ------------------------------------------------------------------
 log "=== START ==="
-"$PYTHON" briefing.py --summary --audio >> "$LOG" 2>&1
+"$PYTHON" briefing.py --summary --audio --open >> "$LOG" 2>&1
 status=$?
 log "=== EXIT $status ==="
 

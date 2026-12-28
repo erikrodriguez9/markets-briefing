@@ -10,6 +10,7 @@ venv/
 
 # Generated output
 audio/
+build/
 logs/
 briefing.md
 *.md.bak
