@@ -21,7 +21,7 @@ import sys
 import tempfile
 import urllib.error
 import urllib.request
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
 from mb import __version__
 from mb.categorize import group
@@ -37,6 +37,8 @@ ANTHROPIC_VERSION = "2023-06-01"
 SUMMARY_MODEL = "claude-sonnet-5"
 
 AUDIO_DIR = "audio"
+# Seconds allowed for each text-to-speech step. `say` can hang indefinitely.
+TTS_TIMEOUT = 300
 
 SUMMARY_SYSTEM_PROMPT = """\
 You are the writer and editor for a daily spoken-word markets briefing that a \
@@ -174,8 +176,9 @@ def build_briefing_text(nyt_output: str, *, now: datetime) -> str:
 def _say_to_mp3(text: str, path: str) -> bool:
     """Render ``text`` with the macOS ``say`` command and encode it to mp3 with
     ffmpeg or lame. Returns True on success, or False when ``say`` / an encoder
-    is missing or the conversion fails. ``say`` cannot stream to a pipe, so it
-    writes a temporary AIFF that the encoder then reads.
+    is missing, or the conversion fails or exceeds ``TTS_TIMEOUT``. ``say``
+    cannot stream to a pipe, so it writes a temporary AIFF that the encoder then
+    reads. ``path`` is only replaced once the mp3 is complete.
     """
     if not shutil.which("say"):
         return False
@@ -188,30 +191,37 @@ def _say_to_mp3(text: str, path: str) -> bool:
         fh.write(text)
     aiff_fd, aiff_path = tempfile.mkstemp(suffix=".aiff")
     os.close(aiff_fd)
+    part_path = f"{path}.part.mp3"
 
     try:
         subprocess.run(
             ["say", "-f", txt_path, "-o", aiff_path],
-            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            check=True, timeout=TTS_TIMEOUT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         if os.path.basename(encoder) == "ffmpeg":
             cmd = [encoder, "-y", "-i", aiff_path,
-                   "-codec:a", "libmp3lame", "-qscale:a", "4", path]
+                   "-codec:a", "libmp3lame", "-qscale:a", "4", part_path]
         else:  # lame
-            cmd = [encoder, "--silent", aiff_path, path]
+            cmd = [encoder, "--silent", aiff_path, part_path]
         subprocess.run(
-            cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            cmd, check=True, timeout=TTS_TIMEOUT,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
+        if os.path.getsize(part_path) == 0:
+            return False
+        os.replace(part_path, path)
+        return True
+    except subprocess.TimeoutExpired as exc:
+        print(f"warning: `{exc.cmd[0]}` timed out after {TTS_TIMEOUT}s", file=sys.stderr)
+        return False
     except (OSError, subprocess.CalledProcessError):
         return False
     finally:
-        for tmp in (txt_path, aiff_path):
+        for tmp in (txt_path, aiff_path, part_path):
             try:
                 os.unlink(tmp)
             except OSError:
                 pass
-
-    return os.path.exists(path) and os.path.getsize(path) > 0
 
 
 def _gtts_to_mp3(text: str, path: str) -> bool:
@@ -243,7 +253,7 @@ def text_to_speech(
     if not (summary_text and summary_text.strip()):
         raise AudioError("no summary text to convert to speech")
 
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now().astimezone()
     try:
         os.makedirs(out_dir, exist_ok=True)
     except OSError as exc:
@@ -313,7 +323,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    now = datetime.now(timezone.utc)
+    # Local time, so a run just after midnight is dated today, not yesterday (UTC).
+    now = datetime.now().astimezone()
 
     if args.audio:
         args.summary = True

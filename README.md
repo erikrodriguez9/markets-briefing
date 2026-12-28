@@ -120,17 +120,29 @@ mb/nyt.py              Top Stories client + article normalization
 mb/categorize.py       facet/keyword bucketing
 mb/render.py           text and Markdown renderers
 mb/rss.py              FT + Economist RSS fetch, 24h filter, source rendering
+mb/cleanup.py          removes all but the most recent briefings
 .env.example           template for the two API keys
 run-briefing.sh        launchd wrapper: weekday + once-per-day guards, logging
 com.erikrodriguez.markets-briefing.plist   LaunchAgent template
-tests/test_categorize.py
-tests/test_rss.py
+tests/                 unit tests
 ```
 
 ## Tests
 
 ```sh
 python3 -m unittest discover -s tests
+```
+
+## Cleaning up old briefings
+
+After each successful scheduled run, `run-briefing.sh` permanently deletes all but
+the 5 most recent briefings: their mp3s and their runs in `logs/briefing.log`. It
+counts briefing dates, not calendar days, so missed days don't reduce the total.
+To keep more or fewer, change `KEEP_BRIEFINGS` in `mb/cleanup.py`.
+
+```sh
+python3 -m mb.cleanup            # dry run: list what would be deleted
+python3 -m mb.cleanup --delete   # delete it now
 ```
 
 ## Scheduling a daily run

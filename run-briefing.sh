@@ -70,6 +70,10 @@ log "=== EXIT $status ==="
 
 if [ "$status" -eq 0 ]; then
     printf '%s\n' "$today" > "$STAMP"
+    # Trim old briefings (KEEP_BRIEFINGS in mb/cleanup.py). Only reached once the
+    # new one is saved; a cleanup problem is logged but does not fail the run.
+    cleanup_out="$("$PYTHON" -m mb.cleanup --delete --quiet 2>&1)"
+    log "$cleanup_out"
 else
     log "not stamping $today (exit $status); will retry on next trigger"
 fi
