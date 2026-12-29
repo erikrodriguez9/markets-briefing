@@ -6,7 +6,8 @@ An automated AI agent that turns each weekday's financial news into a
 Every weekday morning it:
 
 1. **Collects** the day's top business stories from the NYT Top Stories API plus
-   the Financial Times and Economist RSS feeds (last ~24 hours).
+   RSS feeds from the Financial Times, The Economist, Bloomberg, The Wall Street
+   Journal and the Federal Reserve (last ~24 hours).
 2. **Sorts** them into market-relevant buckets: markets, economy & policy,
    companies & deals, tech & AI, energy & commodities.
 3. **Summarizes** the combined material with Claude (Anthropic API) into a
@@ -36,7 +37,7 @@ stories, sorts them into buckets, and prints a briefing as plain text or Markdow
 - Python 3.11+ — the core digest is standard library only.
 - An NYT API key with the **Top Stories API** enabled: https://developer.nytimes.com/
 - For `--summary` / `--audio`: `ANTHROPIC_API_KEY`, plus `pip install -r requirements.txt`
-  (`feedparser` for the FT/Economist RSS feeds; `gTTS` only as an `--audio` fallback).
+  (`feedparser` for the RSS feeds; `gTTS` only as an `--audio` fallback).
 - `--audio` also needs macOS `say` and an mp3 encoder (`ffmpeg` or `lame`), or `gTTS`.
 
 ## Setup
@@ -86,14 +87,25 @@ rate limit, network failure); the message goes to stderr.
 ## Sources feeding `--summary` / `--audio`
 
 The console/file briefing is always **NYT Top Stories only**. When `--summary`
-(or `--audio`) runs, the text handed to Claude is enriched with two more feeds,
-each filtered to roughly the last 24 hours and clearly labeled by source:
+(or `--audio`) runs, the text handed to Claude also includes these feeds,
+each filtered to roughly the last 24 hours (on Mondays, back to Friday 6pm) and
+labeled by source:
 
 | Source | Feed |
 | --- | --- |
 | NYT | Top Stories API (the bucketed digest above) |
-| FT | `https://www.ft.com/rss/home` |
+| FT | `https://www.ft.com/rss/home` and `https://www.ft.com/markets?format=rss` |
 | Economist | `https://www.economist.com/the-world-in-brief/rss.xml`, falling back to `https://www.economist.com/finance-and-economics/rss.xml` when the digest feed is bot-gated (HTTP 403) |
+| Bloomberg | `https://feeds.bloomberg.com/markets/news.rss` |
+| WSJ | `https://feeds.content.dowjones.io/public/rss/RSSMarketsMain` |
+| Federal Reserve | `https://www.federalreserve.gov/feeds/press_all.xml` (quiet on many days) |
+
+Each feed contributes at most its 15 newest stories (30 on Mondays), and a story that appears in
+two feeds is used once. A source with nothing new is left out.
+
+To add a source, add its name and RSS address to `SOURCE_FEEDS` in `mb/rss.py`.
+Its stories must carry dates, since undated ones are dropped. If it is a new
+outlet, also name it in `SUMMARY_SYSTEM_PROMPT` in `briefing.py`.
 
 RSS problems are non-fatal: the source is reported to stderr and marked
 unavailable, and the summary still runs on whatever material was collected.
@@ -120,7 +132,7 @@ briefing.py            CLI entry point (+ --summary / --audio)
 mb/nyt.py              Top Stories client + article normalization
 mb/categorize.py       facet/keyword bucketing
 mb/render.py           text and Markdown renderers
-mb/rss.py              FT + Economist RSS fetch, 24h filter, source rendering
+mb/rss.py              RSS sources: fetch, 24h filter, source rendering
 mb/captions.py         subtitle splitting and timing
 mb/player.py           builds and opens the pop-up player
 mb/cleanup.py          removes all but the most recent briefings

@@ -1,18 +1,14 @@
-"""Supplementary RSS sources for the briefing: the Financial Times and The
-Economist, fetched with ``feedparser``.
+"""Supplementary RSS sources for the briefing, fetched with ``feedparser``.
 
 The base tool is stdlib-only; ``feedparser`` is imported lazily so importing
 this module never hard-fails. Call sites get an :class:`RSSError` when the
 dependency is missing and can carry on with just the NYT material.
 
-Feeds:
+``SOURCE_FEEDS`` lists the feeds; add a source by adding an entry. The Economist
+has two: "The World in Brief" daily digest, then the "Finance & economics" feed
+for when the digest is unavailable (it is bot-gated and often returns 403).
 
-* Financial Times -- https://www.ft.com/rss/home
-* The Economist   -- "The World in Brief" daily digest, falling back to the
-                    markets-focused "Finance & economics" feed when the digest
-                    feed is unavailable (it is bot-gated and often returns 403).
-
-Items are filtered to the last ~24 hours with the same rule the NYT path uses:
+Items are filtered to the last ~24 hours (on Mondays, back to Friday evening) with the same rule the NYT path uses:
 an item is kept only when it has a parseable timestamp inside the window;
 undated items are dropped.
 """
@@ -21,13 +17,20 @@ from __future__ import annotations
 
 import calendar
 import html
+import http.client
 import re
+import textwrap
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 
 RSS_MAX_AGE_HOURS = 24.0
+FRIDAY_CUTOFF_HOUR = 18   # Mondays look back to Friday at this local hour
+MAX_ITEMS = 15            # newest stories used per source
+MAX_ITEMS_MONDAY = 30     # more, so Monday's news doesn't crowd out the weekend's
+MAX_SUMMARY_CHARS = 300
 
 _UA = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
@@ -42,6 +45,18 @@ SOURCE_FEEDS: "dict[str, tuple[str, ...]]" = {
     "The Economist": (
         "https://www.economist.com/the-world-in-brief/rss.xml",
         "https://www.economist.com/finance-and-economics/rss.xml",
+    ),
+    "Financial Times (FT) – Markets": (
+        "https://www.ft.com/markets?format=rss",
+    ),
+    "Bloomberg Markets": (
+        "https://feeds.bloomberg.com/markets/news.rss",
+    ),
+    "The Wall Street Journal (WSJ) – Markets": (
+        "https://feeds.content.dowjones.io/public/rss/RSSMarketsMain",
+    ),
+    "Federal Reserve": (
+        "https://www.federalreserve.gov/feeds/press_all.xml",
     ),
 }
 
@@ -134,7 +149,7 @@ def fetch_source(
         except urllib.error.HTTPError as exc:
             errors.append(f"{url}: HTTP {exc.code}")
             continue
-        except (urllib.error.URLError, OSError) as exc:
+        except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
             errors.append(f"{url}: {getattr(exc, 'reason', exc)}")
             continue
         if not items:
@@ -146,6 +161,17 @@ def fetch_source(
         return SourceResult(label, url, items, note)
 
     return SourceResult(label, None, [], "; ".join(errors) or "no feeds configured")
+
+
+def lookback_hours(now: datetime) -> float:
+    """How far back to look: 24 hours, or to Friday evening on a Monday.
+    ``now`` must be in local time.
+    """
+    if now.weekday() != 0:
+        return RSS_MAX_AGE_HOURS
+    friday = (now - timedelta(days=3)).replace(
+        hour=FRIDAY_CUTOFF_HOUR, minute=0, second=0, microsecond=0)
+    return (now - friday).total_seconds() / 3600
 
 
 def recent(
@@ -163,27 +189,42 @@ def recent(
     return kept
 
 
+def _trim(results: "list[SourceResult]", limit: int) -> "list[SourceResult]":
+    """Drop stories already listed by an earlier feed, then keep the newest
+    ``limit`` per source with long summaries shortened.
+    """
+    seen: set[str] = set()
+    out = []
+    for res in results:
+        kept = []
+        for it in res.items:
+            keys = {k for k in (it.link, it.title.casefold()) if k}
+            if keys & seen:
+                continue
+            seen |= keys
+            kept.append(replace(
+                it, summary=textwrap.shorten(it.summary, MAX_SUMMARY_CHARS, placeholder=" …")))
+        out.append(replace(res, items=kept[:limit]))
+    return out
+
+
 def collect(
     now: datetime,
     *,
     max_age_hours: float = RSS_MAX_AGE_HOURS,
     timeout: float = 20.0,
 ) -> "list[SourceResult]":
-    """Fetch every configured source and age-filter its items. Raises
+    """Fetch every configured source at once, then age-filter and trim the
+    stories. Results keep the order of ``SOURCE_FEEDS``. Raises
     :class:`RSSError` if ``feedparser`` is missing.
     """
-    out: list[SourceResult] = []
-    for label, urls in SOURCE_FEEDS.items():
-        res = fetch_source(label, urls, timeout=timeout)
-        out.append(
-            SourceResult(
-                res.label,
-                res.feed_url,
-                recent(res.items, now=now, max_age_hours=max_age_hours),
-                res.note,
-            )
-        )
-    return out
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(
+            lambda source: fetch_source(*source, timeout=timeout), SOURCE_FEEDS.items()))
+    return _trim([
+        replace(res, items=recent(res.items, now=now, max_age_hours=max_age_hours))
+        for res in results
+    ], MAX_ITEMS if max_age_hours <= RSS_MAX_AGE_HOURS else MAX_ITEMS_MONDAY)
 
 
 def render_section(
@@ -199,7 +240,7 @@ def render_section(
 
     lines = [
         "=" * 60,
-        f"SOURCE: {result.label.upper()} — RSS, last {max_age_hours:g}h",
+        f"SOURCE: {result.label.upper()} — RSS, last {max_age_hours:.0f}h",
         "=" * 60,
     ]
     if result.feed_url:
@@ -209,7 +250,7 @@ def render_section(
     lines.append("")
 
     if not result.items:
-        lines.append("No items in the last 24 hours.")
+        lines.append(f"No items in the last {max_age_hours:.0f} hours.")
         return "\n".join(lines) + "\n"
 
     for it in result.items:

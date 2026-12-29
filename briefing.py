@@ -29,8 +29,9 @@ from mb.categorize import group
 from mb.nyt import NYTError, TopStoriesClient, parse_articles
 from mb.player import open_player
 from mb.render import render
-from mb.rss import RSS_MAX_AGE_HOURS, RSSError
+from mb.rss import RSSError
 from mb.rss import collect as collect_rss
+from mb.rss import lookback_hours
 from mb.rss import render_section as render_rss_section
 
 
@@ -47,9 +48,11 @@ You are the writer and editor for a daily spoken-word markets briefing that a \
 presenter reads aloud on air.
 
 You are given the day's collected briefing: news stories drawn from several \
-outlets (the New York Times, the Financial Times, and The Economist) and \
-labeled by source. Where outlets cover the same event, treat that as \
-corroboration rather than repeating it. Do the following:
+outlets (the New York Times, the Financial Times, The Economist, Bloomberg, and \
+The Wall Street Journal), plus official Federal Reserve announcements, and \
+labeled by source. Where different outlets cover the same event, treat that as \
+corroboration rather than repeating it. Two sections of the same outlet do not \
+corroborate each other. Do the following:
 
 1. Select only the stories with genuine relevance to financial markets, the \
 economy, or global finance. Ignore pure human-interest, media or entertainment, \
@@ -139,10 +142,10 @@ def summarize_for_markets(
 
 
 def build_briefing_text(nyt_output: str, *, now: datetime) -> str:
-    """Combine the NYT briefing with the FT and Economist RSS feeds into one
+    """Combine the NYT briefing with the RSS sources in ``mb/rss.py`` into one
     source-labeled text for :func:`summarize_for_markets`. RSS problems are
-    non-fatal: they are reported to stderr and that source is left out or
-    marked unavailable, so ``--summary`` / ``--audio`` keep working on the NYT
+    non-fatal: they are reported to stderr and that source is marked
+    unavailable, so ``--summary`` / ``--audio`` keep working on the NYT
     material alone.
     """
     parts = [
@@ -154,22 +157,25 @@ def build_briefing_text(nyt_output: str, *, now: datetime) -> str:
         "",
     ]
 
+    hours = lookback_hours(now)
     try:
-        results = collect_rss(now, max_age_hours=RSS_MAX_AGE_HOURS)
+        results = collect_rss(now, max_age_hours=hours)
     except RSSError as exc:
         print(f"warning: skipping RSS sources — {exc}", file=sys.stderr)
         results = []
 
     for result in results:
-        if not result.items:
-            print(
-                f"warning: {result.label}: no RSS items in the last "
-                f"{RSS_MAX_AGE_HOURS:g}h ({result.note})",
-                file=sys.stderr,
-            )
+        if not result.feed_url:
+            print(f"warning: {result.label}: feed failed ({result.note})", file=sys.stderr)
         elif result.note:
             print(f"note: {result.label}: {result.note}", file=sys.stderr)
-        parts.append(render_rss_section(result, now=now))
+        if result.feed_url and not result.items:
+            print(
+                f"note: {result.label}: nothing new in the last {hours:.0f}h",
+                file=sys.stderr,
+            )
+            continue
+        parts.append(render_rss_section(result, now=now, max_age_hours=hours))
         parts.append("")
 
     return "\n".join(parts).rstrip() + "\n"
