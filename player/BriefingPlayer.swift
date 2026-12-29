@@ -14,8 +14,20 @@ struct Cue: Decodable {
     let text: String
 }
 
-struct CueFile: Decodable {
+struct SourceSummary: Decodable {
+    struct Item: Decodable {
+        let text: String
+        let title: String
+        let url: URL
+    }
+
+    let source: String
+    let items: [Item]
+}
+
+struct BriefingFile: Decodable {
     let cues: [Cue]
+    let summary: [SourceSummary]?   // missing from older briefings
 }
 
 /// The line shown before playback. It changes daily, alternating between a themed
@@ -96,11 +108,16 @@ final class PlayerModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     @Published private(set) var time: Double = 0
     @Published private(set) var isPlaying = false
     @Published private(set) var speed: Float = 1
+    @Published var showsSummary = false {
+        didSet { onPageChange?() }
+    }
+    var onPageChange: (() -> Void)?
     @Published private var greeting: String?   // shown until playback starts
 
     let title: String
     let duration: Double
     let cues: [Cue]
+    let summary: [SourceSummary]
     private let audio: AVAudioPlayer
     private var timer: Timer?
 
@@ -111,8 +128,10 @@ final class PlayerModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
         audio.prepareToPlay()
         duration = audio.duration
         title = Self.title(for: file)
-        let captions = file.deletingPathExtension().appendingPathExtension("json")
-        cues = (try? JSONDecoder().decode(CueFile.self, from: Data(contentsOf: captions)))?.cues ?? []
+        let details = file.deletingPathExtension().appendingPathExtension("json")
+        let briefing = try? JSONDecoder().decode(BriefingFile.self, from: Data(contentsOf: details))
+        cues = briefing?.cues ?? []
+        summary = briefing?.summary ?? []
         let name = NSFullUserName().split(separator: " ").first.map(String.init) ?? "friend"
         greeting = Greeting.text(name: name, at: Date())
         super.init()
@@ -183,7 +202,49 @@ final class PlayerModel: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
 }
 
+/// Bullet points grouped by source, each linking to its article.
+struct SummaryView: View {
+    let summary: [SourceSummary]
+
+    var body: some View {
+        if summary.isEmpty {
+            Text("There's no summary for this briefing.")
+                .font(.system(size: 13)).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(summary, id: \.source) { group in
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(group.source).font(.system(size: 13, weight: .semibold))
+                                .accessibilityAddTraits(.isHeader)
+                            ForEach(group.items, id: \.url) { item in
+                                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                    Text("•").foregroundStyle(.secondary)
+                                    Text(Self.bullet(item)).help(item.title)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                .font(.system(size: 12.5))
+                            }
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.trailing, 10)
+            }
+        }
+    }
+
+    static func bullet(_ item: SourceSummary.Item) -> AttributedString {
+        var link = AttributedString("Read\u{00A0}article")
+        link.link = item.url
+        return AttributedString(item.text + " ") + link
+    }
+}
+
 struct PlayerView: View {
+    static let height: CGFloat = 166
+
     @ObservedObject var model: PlayerModel
     let close: () -> Void
 
@@ -192,6 +253,14 @@ struct PlayerView: View {
             HStack {
                 Text(model.title).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
                 Spacer()
+                Button { model.showsSummary.toggle() } label: {
+                    Text(model.showsSummary ? "Back" : "Summary")
+                        .font(.system(size: 12, weight: .medium))
+                        .padding(.horizontal, 8).frame(height: 22)
+                        .background(.primary.opacity(0.08), in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .help(model.showsSummary ? "Back to the player" : "Show the summary and article links")
                 Button(action: close) {
                     Image(systemName: "xmark").font(.system(size: 11, weight: .semibold))
                         .frame(width: 22, height: 22).contentShape(Rectangle())
@@ -199,6 +268,22 @@ struct PlayerView: View {
                 .foregroundStyle(.secondary).help("Close").accessibilityLabel("Close")
             }
 
+            if model.showsSummary {
+                SummaryView(summary: model.summary)
+            } else {
+                playback
+            }
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 16).padding(.top, 10).padding(.bottom, 12)
+        .frame(width: 380, height: model.showsSummary ? Self.height * 2 : Self.height)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.primary.opacity(0.12)))
+    }
+
+    private var playback: some View {
+        VStack(spacing: 10) {
             Text(model.subtitle)
                 .font(.custom("Times New Roman", size: 18))
                 .multilineTextAlignment(.center)
@@ -247,12 +332,6 @@ struct PlayerView: View {
                 }
             }
         }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 16).padding(.top, 10).padding(.bottom, 12)
-        .frame(width: 380)
-        .background(Color(nsColor: .windowBackgroundColor))
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.primary.opacity(0.12)))
     }
 
     private func clock(_ seconds: Double) -> some View {
@@ -278,6 +357,7 @@ final class PlayerPanel: NSPanel {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var panel: PlayerPanel?
+    private var shiftedDown: CGFloat = 0
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         closeOtherPlayers()
@@ -320,8 +400,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered, defer: false)
         let view = NSHostingView(rootView: PlayerView(model: model) { NSApp.terminate(nil) })
+        view.sizingOptions = []   // the window's size is set here, not by the view
         panel.contentView = view
-        panel.setContentSize(view.fittingSize)
+        panel.setContentSize(NSSize(width: 380, height: PlayerView.height))
         panel.title = model.title
         panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
@@ -348,8 +429,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return nil
         }
+        model.onPageChange = { [weak self, unowned model] in
+            self?.resize(tall: model.showsSummary)
+        }
         panel.orderFrontRegardless()      // visible without taking focus
         self.panel = panel
+    }
+
+    /// The summary page is twice as tall. The window grows upwards, or is moved
+    /// down when there isn't room above, and returns to its place afterwards.
+    private func resize(tall: Bool) {
+        guard let panel else { return }
+        var frame = panel.frame
+        frame.size.height = PlayerView.height * (tall ? 2 : 1)
+        if tall {
+            let top = (panel.screen ?? NSScreen.main)?.visibleFrame.maxY ?? frame.maxY
+            shiftedDown = max(frame.maxY - top, 0)
+            frame.origin.y -= shiftedDown
+        } else {
+            frame.origin.y += shiftedDown
+        }
+        panel.setFrame(frame, display: true)
+        panel.invalidateShadow()
     }
 
     private func fail(_ message: String) {

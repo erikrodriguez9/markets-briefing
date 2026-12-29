@@ -76,7 +76,7 @@ class LookbackTests(unittest.TestCase):
         now = datetime(2027, 1, 4, 9, 0, tzinfo=self.TZ)
         result = SourceResult("A", "https://a", [replace(item("weekend"), published=now)], None)
         with mock.patch("briefing.collect_rss", return_value=[result]) as collect:
-            text = briefing.build_briefing_text("NYT", now=now)
+            text, _ = briefing.build_briefing_text("NYT", now=now)
         self.assertEqual(collect.call_args.kwargs["max_age_hours"], 63)
         self.assertIn("SOURCE: A — RSS, last 63h", text)
 
@@ -139,7 +139,7 @@ class CollectTests(unittest.TestCase):
         err = io.StringIO()
         with mock.patch("briefing.collect_rss", return_value=results), \
                 contextlib.redirect_stderr(err):
-            text = briefing.build_briefing_text("NYT", now=NOW)
+            text, _ = briefing.build_briefing_text("NYT", now=NOW)
         self.assertNotIn("QUIET", text)
         self.assertIn("SOURCE: BROKEN", text)
         self.assertIn("SOURCE: BUSY", text)

@@ -45,10 +45,18 @@ class CaptionTests(unittest.TestCase):
                 mock.patch("mb.captions.subprocess.run",
                            side_effect=subprocess.TimeoutExpired("say", 1)), \
                 contextlib.redirect_stderr(io.StringIO()):
-            path = captions.write_captions("Up. Down.", Path(tmp) / "briefing_2026-01-02.mp3")
+            path = captions.write_captions("Up. Down.", Path(tmp) / "briefing_2026-01-02.mp3", [])
             cues = json.loads(path.read_text(encoding="utf-8"))["cues"]
         self.assertEqual([c["text"] for c in cues], ["Up.", "Down."])
         self.assertEqual(cues[-1]["end"], 10.0)
+
+    def test_digest_is_saved_even_without_subtitles(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch("mb.captions._audio_seconds", side_effect=ValueError("bad")), \
+                contextlib.redirect_stderr(io.StringIO()):
+            path = captions.write_captions("Up.", Path(tmp) / "b.mp3", [{"source": "A"}])
+            saved = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(saved, {"cues": [], "summary": [{"source": "A"}]})
 
 
 class BuildTests(unittest.TestCase):
@@ -87,17 +95,20 @@ class BuildTests(unittest.TestCase):
 
 
 class MainTests(unittest.TestCase):
-    def run_main(self, *flags, captions_error=None, player_error=None):
+    def run_main(self, *flags, captions_error=None, player_error=None, digest_error=None):
         err = io.StringIO()
         with mock.patch("briefing.TopStoriesClient") as client, \
-                mock.patch("briefing.build_briefing_text", return_value="x"), \
+                mock.patch("briefing.build_briefing_text", return_value=("x", [])), \
                 mock.patch("briefing.summarize_for_markets", return_value="Script."), \
                 mock.patch("briefing.text_to_speech", return_value="a.mp3"), \
-                mock.patch("briefing.write_captions", side_effect=captions_error), \
+                mock.patch("briefing.write_captions", side_effect=captions_error) as written, \
+                mock.patch("briefing.make_digest", side_effect=digest_error,
+                           return_value=["digest"]), \
                 mock.patch("briefing.open_player", side_effect=player_error) as opened, \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
             client.return_value.fetch.return_value = {"results": []}
             code = briefing.main(["--audio", *flags])
+        self.written = written
         return code, err.getvalue(), opened
 
     def test_opens_only_with_flag(self):
@@ -109,9 +120,16 @@ class MainTests(unittest.TestCase):
         opened.assert_called_once_with("a.mp3")
 
     def test_caption_failure_still_opens_player(self):
-        code, err, opened = self.run_main("--open", captions_error=ValueError("bad"))
+        code, err, opened = self.run_main("--open", captions_error=OSError("bad"))
         self.assertEqual(code, 0)
         self.assertIn("warning", err)
+        opened.assert_called_once()
+
+    def test_digest_failure_keeps_subtitles_and_player(self):
+        code, err, opened = self.run_main("--open", digest_error=briefing.SummaryError("down"))
+        self.assertEqual(code, 0)
+        self.assertIn("warning: no bullet-point summary: down", err)
+        self.written.assert_called_once_with("Script.", "a.mp3", [])
         opened.assert_called_once()
 
     def test_player_failure_does_not_fail_run(self):

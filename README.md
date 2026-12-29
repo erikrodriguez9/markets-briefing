@@ -133,6 +133,7 @@ mb/nyt.py              Top Stories client + article normalization
 mb/categorize.py       facet/keyword bucketing
 mb/render.py           text and Markdown renderers
 mb/rss.py              RSS sources: fetch, 24h filter, source rendering
+mb/digest.py           bullet-point summary with article links
 mb/captions.py         subtitle splitting and timing
 mb/player.py           builds and opens the pop-up player
 mb/cleanup.py          removes all but the most recent briefings
@@ -162,7 +163,10 @@ It is compiled from `player/BriefingPlayer.swift` on first use, which needs Appl
 Command Line Tools (`xcode-select --install`). To stop the pop-up appearing, remove
 `--open` from `run-briefing.sh`.
 
-`--audio` saves subtitles as `audio/briefing_<date>.json`. Their times are estimated,
+The **Summary** button shows the main stories as bullet points grouped by source,
+each with a link to its article. They take one extra Claude request per briefing.
+
+`--audio` saves subtitles and summary in `audio/briefing_<date>.json`. Subtitle times are estimated,
 so they can run slightly ahead of or behind the voice.
 
 ## Cleaning up old briefings

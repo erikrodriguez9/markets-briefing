@@ -106,9 +106,7 @@ def make_cues(
     return cues
 
 
-def write_captions(script: str, audio_path: str | Path) -> Path:
-    """Write ``briefing_<date>.json`` next to the mp3 and return its path."""
-    audio = Path(audio_path)
+def _time_script(script: str, audio: Path) -> list[dict]:
     sentences = split_sentences(script)
     total = _audio_seconds(audio)
     pause = SENTENCE_PAUSE
@@ -118,8 +116,21 @@ def write_captions(script: str, audio_path: str | Path) -> Path:
         print(f"warning: estimating subtitle times from text length: {exc}", file=sys.stderr)
         lengths = [float(len(s)) for s in sentences]
         pause = 0.0
+    return make_cues(sentences, lengths, total, pause)
+
+
+def write_captions(script: str, audio_path: str | Path, digest: list[dict]) -> Path:
+    """Write ``briefing_<date>.json`` next to the mp3 and return its path. It
+    holds the subtitles and the bullet-point ``digest`` shown in the player.
+    """
+    audio = Path(audio_path)
+    try:
+        cues = _time_script(script, audio)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        print(f"warning: no subtitles: {exc}", file=sys.stderr)
+        cues = []
     path = audio.with_suffix(".json")
-    path.write_text(json.dumps(
-        {"cues": make_cues(sentences, lengths, total, pause)}, ensure_ascii=False, indent=1),
+    path.write_text(
+        json.dumps({"cues": cues, "summary": digest}, ensure_ascii=False, indent=1),
         encoding="utf-8")
     return path

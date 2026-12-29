@@ -13,6 +13,7 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import shutil
@@ -26,10 +27,18 @@ from datetime import datetime, timedelta
 from mb import __version__
 from mb.captions import write_captions
 from mb.categorize import group
+from mb.digest import (
+    DIGEST_SCHEMA,
+    DIGEST_SYSTEM_PROMPT,
+    Story,
+    digest_request,
+    gather_stories,
+    group_bullets,
+)
 from mb.nyt import NYTError, TopStoriesClient, parse_articles
 from mb.player import open_player
 from mb.render import render
-from mb.rss import RSSError
+from mb.rss import RSSError, SourceResult
 from mb.rss import collect as collect_rss
 from mb.rss import lookback_hours
 from mb.rss import render_section as render_rss_section
@@ -79,36 +88,34 @@ class AudioError(Exception):
     """Raised when the text-to-speech conversion cannot be completed."""
 
 
-def summarize_for_markets(
-    briefing_text: str,
+def ask_claude(
+    system: str,
+    content: str,
     *,
     model: str = SUMMARY_MODEL,
+    max_tokens: int = 4096,
+    output_config: dict | None = None,
     timeout: float = 120.0,
 ) -> str:
-    """Send the collected briefing to the Claude API and return a spoken-style
-    markets summary. Auth comes from the ANTHROPIC_API_KEY environment variable.
+    """Send one message to the Claude API and return the text of the reply.
+    Auth comes from the ANTHROPIC_API_KEY environment variable.
     """
     api_key = os.environ.get("ANTHROPIC_API_KEY")
     if not api_key:
         raise SummaryError("ANTHROPIC_API_KEY is not set")
 
-    body = json.dumps(
-        {
-            "model": model,
-            "max_tokens": 4096,
-            "system": SUMMARY_SYSTEM_PROMPT,
-            "messages": [
-                {
-                    "role": "user",
-                    "content": f"Here is today's collected briefing:\n\n{briefing_text}",
-                }
-            ],
-        }
-    ).encode("utf-8")
+    body: dict = {
+        "model": model,
+        "max_tokens": max_tokens,
+        "system": system,
+        "messages": [{"role": "user", "content": content}],
+    }
+    if output_config:
+        body["output_config"] = output_config
 
     req = urllib.request.Request(
         ANTHROPIC_API_URL,
-        data=body,
+        data=json.dumps(body).encode("utf-8"),
         headers={
             "x-api-key": api_key,
             "anthropic-version": ANTHROPIC_VERSION,
@@ -123,9 +130,10 @@ def summarize_for_markets(
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", "replace").strip()
         raise SummaryError(f"Claude API returned HTTP {exc.code}: {detail}") from exc
-    except urllib.error.URLError as exc:
-        raise SummaryError(f"could not reach the Claude API: {exc.reason}") from exc
-    except (ValueError, json.JSONDecodeError) as exc:
+    except (OSError, http.client.HTTPException) as exc:  # includes URLError and timeouts
+        raise SummaryError(
+            f"could not reach the Claude API: {getattr(exc, 'reason', None) or exc}") from exc
+    except ValueError as exc:
         raise SummaryError(f"unexpected Claude API response: {exc}") from exc
 
     if payload.get("stop_reason") == "refusal":
@@ -141,9 +149,35 @@ def summarize_for_markets(
     return text
 
 
-def build_briefing_text(nyt_output: str, *, now: datetime) -> str:
+def summarize_for_markets(briefing_text: str) -> str:
+    """Turn the collected briefing into a spoken-style markets summary."""
+    return ask_claude(
+        SUMMARY_SYSTEM_PROMPT, f"Here is today's collected briefing:\n\n{briefing_text}")
+
+
+def make_digest(script: str, stories: list[Story]) -> list[dict]:
+    """Bullet points for the stories behind ``script``, grouped by source."""
+    reply = ask_claude(
+        DIGEST_SYSTEM_PROMPT,
+        digest_request(script, stories),
+        max_tokens=8000,
+        output_config={
+            "effort": "medium",
+            "format": {"type": "json_schema", "schema": DIGEST_SCHEMA},
+        },
+    )
+    try:
+        return group_bullets(json.loads(reply), stories)
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise SummaryError(f"unusable summary bullets: {exc}") from exc
+
+
+def build_briefing_text(
+    nyt_output: str, *, now: datetime,
+) -> tuple[str, list[SourceResult]]:
     """Combine the NYT briefing with the RSS sources in ``mb/rss.py`` into one
-    source-labeled text for :func:`summarize_for_markets`. RSS problems are
+    source-labeled text for :func:`summarize_for_markets`. Returns it with the
+    RSS results it used. RSS problems are
     non-fatal: they are reported to stderr and that source is marked
     unavailable, so ``--summary`` / ``--audio`` keep working on the NYT
     material alone.
@@ -178,7 +212,7 @@ def build_briefing_text(nyt_output: str, *, now: datetime) -> str:
         parts.append(render_rss_section(result, now=now, max_age_hours=hours))
         parts.append("")
 
-    return "\n".join(parts).rstrip() + "\n"
+    return "\n".join(parts).rstrip() + "\n", results
 
 
 def _say_to_mp3(text: str, path: str) -> bool:
@@ -278,16 +312,22 @@ def text_to_speech(
     )
 
 
-def present(summary: str, audio_path: str, *, show: bool) -> None:
-    """Write subtitles for the briefing and, if ``show``, open the pop-up player.
+def present(script: str, stories: list[Story], audio_path: str, *, show: bool) -> None:
+    """Write the player's bullet points and subtitles and, if ``show``, open the pop-up player.
 
     Problems only produce a warning: the audio is already saved, and failing the
     run would make the scheduler repeat it.
     """
+    digest: list[dict] = []
     try:
-        print(f"wrote subtitles to {write_captions(summary, audio_path)}", file=sys.stderr)
-    except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        print(f"warning: could not write subtitles: {exc}", file=sys.stderr)
+        digest = make_digest(script, stories)
+    except SummaryError as exc:
+        print(f"warning: no bullet-point summary: {exc}", file=sys.stderr)
+    try:
+        path = write_captions(script, audio_path, digest)
+        print(f"wrote subtitles and summary to {path}", file=sys.stderr)
+    except OSError as exc:
+        print(f"warning: could not write subtitles and summary: {exc}", file=sys.stderr)
     if show:
         try:
             open_player(audio_path)
@@ -428,8 +468,10 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.write(output)
 
     summary: str | None = None
+    stories: list[Story] = []
     if args.summary:
-        briefing_text = build_briefing_text(output, now=now)
+        briefing_text, rss_results = build_briefing_text(output, now=now)
+        stories = gather_stories([a for g in groups.values() for a in g], rss_results)
         try:
             summary = summarize_for_markets(briefing_text)
         except SummaryError as exc:
@@ -447,7 +489,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"error: {exc}", file=sys.stderr)
             return 2
         print(f"wrote audio to {audio_path}", file=sys.stderr)
-        present(summary or "", audio_path, show=args.open)
+        present(summary or "", stories, audio_path, show=args.open)
 
     return 0
 
